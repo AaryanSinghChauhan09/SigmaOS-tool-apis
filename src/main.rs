@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-tool-apis — CLI over the persistent apis store.
 //!
 //! Commands:

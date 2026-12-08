@@ -1,165 +1,39 @@
-#![forbid(unsafe_code)]
-//! SigmaOS-tool-apis — CLI over the persistent apis store.
-//!
-//! Commands:
-//!   apis add <id> <name> [kind] [detail]
-//!   apis list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
-//!
-//! Store location: `--store PATH`, `$SIGMAOS_TOOL_APIS_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/tool-apis.db`.
+use std::path::Path;
+use tool_apis::*;
 
-use std::path::PathBuf;
-use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use tool_apis::{Apis, Event, ToolApis};
-
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-tool-apis: {msg}");
-    ExitCode::FAILURE
-}
-
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-tool-apis [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 apis add <id> <name> [kind] [detail]\n\
-         \x20 apis list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
+fn main() {
+    let session = scan_dir(Path::new("/usr/share/dbus-1/services"));
+    let system = scan_dir(Path::new("/usr/share/dbus-1/system-services"));
+    let mut all: Vec<ServiceFile> = session.clone();
+    all.extend(system.iter().cloned());
+    let sd = systemd_managed(&all);
+    println!(
+        "dbus services: {} session + {} system = {}",
+        session.len(),
+        system.len(),
+        all.len()
     );
-    std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_TOOL_APIS_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/tool-apis.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/tool-apis.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("tool-apis.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
+    println!("systemd-managed: {}", sd.len());
+    for s in all.iter().take(15) {
+        println!(
+            "  {} [{}]{}",
+            s.bus_name,
+            if s.system_bus { "system" } else { "session" },
+            s.systemd_service
+                .as_ref()
+                .map(|x| format!(" -> {x}"))
+                .unwrap_or_default()
+        );
     }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+    // duplicate bus names across dirs
+    let mut seen = std::collections::BTreeMap::new();
+    for s in &all {
+        seen.entry(s.bus_name.clone()).or_insert(0);
+        *seen.get_mut(&s.bus_name).unwrap() += 1;
     }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match ToolApis::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "apis" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_apis(Apis {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for it in store.apiss() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("apiss: {}", store.apis_count());
-            println!("events: {}", store.event_count());
-        }
-        _ => usage(),
+    let dups: Vec<_> = seen.iter().filter(|(_, n)| **n > 1).collect();
+    println!("duplicate bus names: {}", dups.len());
+    for (n, c) in dups.iter().take(5) {
+        println!("  {n} x{c}");
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }

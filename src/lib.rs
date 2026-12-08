@@ -1,241 +1,119 @@
-#![forbid(unsafe_code)]
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-tool-apis: tool apis component model.
+//! SigmaOS-tool-apis — freedesktop D-Bus activation service registry.
 //!
-//! Real implementation: apiss, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses /usr/share/dbus-1/services/*.service and
+//! /usr/share/dbus-1/system-services/*.service files:
+//! Name=, Exec=, SystemdService=, SyslogIdentity=. Inspired by
+//! dbus-daemon activation conventions.
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Apis {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServiceFile {
+    pub bus_name: String,
+    pub exec: String,
+    pub systemd_service: Option<String>,
+    pub syslog_identity: Option<String>,
+    pub path: PathBuf,
+    pub system_bus: bool, // from system-services dir
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum ToolApisError {
-    EmptyApisName,
-    DuplicateApis(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for ToolApisError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyApisName => write!(f, "apis name must not be empty"),
-            Self::DuplicateApis(id) => write!(f, "duplicate apis {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+/// Parse one .service file (INI-ish [D-BUS Service] section).
+pub fn parse_service(path: &Path) -> Option<ServiceFile> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut name = String::new();
+    let mut exec = String::new();
+    let mut systemd = None;
+    let mut syslog = None;
+    for raw in text.lines() {
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with('#') || l.starts_with(';') {
+            continue;
         }
-    }
-}
-
-impl std::error::Error for ToolApisError {}
-
-pub struct ToolApis {
-    pub name: String,
-    apiss: BTreeMap<String, Apis>,
-    events: BTreeMap<String, Event>,
-}
-
-impl ToolApis {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            apiss: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_apis(&mut self, item: Apis) -> Result<(), ToolApisError> {
-        if item.name.trim().is_empty() {
-            return Err(ToolApisError::EmptyApisName);
-        }
-        let id = item.id.clone();
-        if self.apiss.contains_key(&id) {
-            return Err(ToolApisError::DuplicateApis(id.clone()));
-        }
-        self.apiss.insert(id, item);
-        Ok(())
-    }
-
-    pub fn apis_count(&self) -> usize {
-        self.apiss.len()
-    }
-
-    pub fn get_apis(&self, id: &str) -> Option<&Apis> {
-        self.apiss.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), ToolApisError> {
-        if event.subject.trim().is_empty() {
-            return Err(ToolApisError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn apiss(&self) -> impl Iterator<Item = &Apis> {
-        self.apiss.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.apiss.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, ToolApisError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(ToolApisError::Io(e)),
+        if l.starts_with('[') {
+            continue;
+        } // section header; keys are flat
+        let Some((k, v)) = l.split_once('=') else {
+            continue;
         };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || ToolApisError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_apis(Apis {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+        match k.trim() {
+            "Name" => name = v.trim().to_string(),
+            "Exec" => exec = v.trim().to_string(),
+            "SystemdService" => systemd = Some(v.trim().to_string()),
+            "SyslogIdentity" => syslog = Some(v.trim().to_string()),
+            _ => {}
+        }
+    }
+    if name.is_empty() && exec.is_empty() {
+        return None;
+    }
+    Some(ServiceFile {
+        bus_name: name,
+        exec,
+        systemd_service: systemd,
+        syslog_identity: syslog,
+        path: path.to_path_buf(),
+        system_bus: path.to_string_lossy().contains("system-services"),
+    })
+}
+
+/// Scan a services dir.
+pub fn scan_dir(dir: &Path) -> Vec<ServiceFile> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) == Some("service") {
+            if let Some(s) = parse_service(&p) {
+                out.push(s);
             }
         }
-        Ok(store)
     }
+    out.sort_by(|a, b| a.bus_name.cmp(&b.bus_name));
+    out
+}
+
+/// Index bus name → service file.
+pub fn index(services: &[ServiceFile]) -> BTreeMap<String, &ServiceFile> {
+    services.iter().map(|s| (s.bus_name.clone(), s)).collect()
+}
+
+/// Services with systemd activation (preferred over Exec=).
+pub fn systemd_managed(services: &[ServiceFile]) -> Vec<&ServiceFile> {
+    services
+        .iter()
+        .filter(|s| s.systemd_service.is_some())
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
-    fn sample_apis(id: &str, name: &str) -> Apis {
-        Apis {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parses_service() {
+        let d = std::env::temp_dir().join("ta-svc");
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("com.example.Test.service");
+        fs::write(&f, "[D-BUS Service]\nName=com.example.Test\nExec=/usr/bin/testd\nSystemdService=testd.service\n").unwrap();
+        let s = parse_service(&f).unwrap();
+        assert_eq!(s.bus_name, "com.example.Test");
+        assert_eq!(s.exec, "/usr/bin/testd");
+        assert_eq!(s.systemd_service.as_deref(), Some("testd.service"));
+        fs::remove_dir_all(&d).ok();
     }
 
     #[test]
-    fn test_create() {
-        let m = ToolApis::new("ToolApis");
-        assert_eq!(m.name, "ToolApis");
-        assert_eq!(m.apis_count(), 0);
-        assert_eq!(m.event_count(), 0);
-    }
-
-    #[test]
-    fn test_add_apis() {
-        let mut m = ToolApis::new("ToolApis");
-        m.add_apis(sample_apis("a1", "Alpha")).unwrap();
-        assert_eq!(m.apis_count(), 1);
-        assert!(m.get_apis("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = ToolApis::new("ToolApis");
-        assert!(m.add_apis(sample_apis("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = ToolApis::new("ToolApis");
-        m.add_apis(sample_apis("x", "One")).unwrap();
-        assert!(m.add_apis(sample_apis("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = ToolApis::new("ToolApis");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn scan_sorts() {
+        let d = std::env::temp_dir().join("ta-scan");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("b.service"), "Name=b.x\nExec=/b\n").unwrap();
+        fs::write(d.join("a.service"), "Name=a.x\nExec=/a\n").unwrap();
+        let v = scan_dir(&d);
+        assert_eq!(v[0].bus_name, "a.x");
+        fs::remove_dir_all(&d).ok();
     }
 }

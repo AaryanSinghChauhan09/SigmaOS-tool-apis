@@ -1,6 +1,6 @@
 ---
 name: sigmaos-tool-apis-maintenance
-description: Maintain SigmaOS-tool-apis (system): Tool APIs component for SigmaOS
+description: "Maintain SigmaOS-tool-apis (system): Tool APIs component for SigmaOS"
 ---
 
 # SigmaOS-tool-apis Maintenance & Parity Skill

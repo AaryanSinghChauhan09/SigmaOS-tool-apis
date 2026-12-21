@@ -3,7 +3,7 @@ name = "SigmaOS-tool-apis"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Tool APIs component for SigmaOS"
+description = "freedesktop D-Bus activation service registry"
 upstream = []
 
 [contract]

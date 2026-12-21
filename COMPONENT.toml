@@ -7,7 +7,7 @@ description = "freedesktop D-Bus activation service registry"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["SigmaOS-tool-apis", "sigmaos-tool-apis"]
 depends_on = ["SigmaOS-system"]
 
 [maturity]

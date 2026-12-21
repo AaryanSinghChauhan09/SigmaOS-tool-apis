@@ -1,6 +1,6 @@
 # SigmaOS-tool-apis Component Wiki
 
-Tool APIs component for SigmaOS
+freedesktop D-Bus activation service registry
 
 ## Component contract
 

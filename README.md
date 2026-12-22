@@ -1,6 +1,6 @@
 # SigmaOS-tool-apis
 
-- **Description:** Tool APIs component for SigmaOS
+- **Description:** freedesktop D-Bus activation service registry
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~158 non-empty LOC
 - **Tests:** `tests/` present

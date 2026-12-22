@@ -3,7 +3,7 @@ name = "SigmaOS-tool-apis"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS tool-apis component"
+description = "freedesktop D-Bus activation service registry"
 
 [lib]
 name = "tool_apis"

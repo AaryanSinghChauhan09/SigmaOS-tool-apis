@@ -4,7 +4,7 @@ freedesktop D-Bus activation service registry
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `SigmaOS-tool-apis`, `sigmaos-tool-apis`
 - **Depends on:** SigmaOS-system
 - **Maturity:** Implemented
 - **Language:** rust
